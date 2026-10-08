@@ -126,6 +126,15 @@ worked examples.
 - That a signature check right now means the underlying fact is
   *still* true (see `--freshness` handling in `pcheck inspect`)
 
+## Try it without an account
+
+- **Remote MCP server.** Add `https://postcondition-web-production.up.railway.app/mcp` to any MCP client
+  (Claude Code: `claude mcp add --transport http postcondition <url>`). Tools: `verify_receipt`,
+  `explain_receipt_status` (what a status means and the safe next step), `get_signing_keys`.
+- **Receipt pages.** Every receipt the service issues has a page at `/r/<id>` that re-verifies the
+  signature on each view and links to any newer receipt that supersedes it. See `/r/demo`.
+  Anyone with a link can open it; ids are unguessable and nothing is listed publicly.
+
 ## Hosted service
 
 `service/` is a small Flask app: a landing page with a live verifier, a public `POST /v1/verify`,

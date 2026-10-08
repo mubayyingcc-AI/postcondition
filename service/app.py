@@ -5,7 +5,14 @@ Public (no auth):
     GET  /                      landing page + live verifier
     POST /v1/verify             verify a receipt (given key, or a key this service publishes)
     GET  /v1/keys               public keys this service signs with
+    POST /mcp                   remote MCP server (verify_receipt, explain_receipt_status, get_signing_keys)
+    GET  /r/<receipt_id>        shareable receipt page; re-verifies the signature on every view
+    GET  /r/demo                a demo receipt page, signed with a public demo key
+    GET  /v1/public/receipts/<receipt_id>   the same receipt as JSON, with verification result
     GET  /healthz
+
+Receipt pages are public to anyone holding the link. Ids are unguessable (128 random bits)
+and there is no public listing, but a link shared is a receipt shared.
 
 Authenticated (Authorization: Bearer $POSTCONDITION_API_TOKEN):
     POST /v1/paystack/refunds           run the Paystack refund connector, store + return a sealed receipt
@@ -34,17 +41,22 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from connectors.paystack_client import PaystackClient, PaystackError
 from connectors.paystack_refund import run as run_refund
 from pcheck.crypto import public_from_private, verify_receipt
+from pcheck.guidance import guidance_for
+from service.mcp import handle_message
 from service.store import make_store
 
 STATIC_DIR = Path(__file__).parent / "static"
+RECEIPT_ID_RE = re.compile(r"^pcr_[0-9a-f]{32}$")
 
 
 def create_app(
@@ -64,6 +76,12 @@ def create_app(
     make_client = paystack_client_factory or PaystackClient
 
     app = Flask(__name__)
+    # Railway terminates TLS in front of us; trust one proxy hop so generated absolute
+    # URLs (Location header, og:image) are https and use the public host.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # public endpoints; receipts are small
+
+    index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 
     # ---- helpers ----
 
@@ -108,9 +126,149 @@ def create_app(
 
     # ---- public ----
 
+    def base_url() -> str:
+        return request.url_root.rstrip("/")
+
     @app.get("/")
     def index():
-        return send_from_directory(STATIC_DIR, "index.html")
+        # Social-preview scrapers need an absolute og:image URL, so the page carries a
+        # placeholder that is filled in with whatever host actually served it.
+        return Response(index_html.replace("__BASE__", base_url()), mimetype="text/html")
+
+    @app.after_request
+    def cors_for_public_endpoints(resp):
+        p = request.path
+        if p == "/mcp" or p in ("/v1/verify", "/v1/keys") or p.startswith("/v1/public/"):
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            resp.headers["Access-Control-Allow-Headers"] = (
+                "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID"
+            )
+            resp.headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id"
+        return resp
+
+    # ---- remote MCP server ----
+
+    @app.route("/mcp", methods=["POST", "GET", "DELETE", "OPTIONS"])
+    def mcp_endpoint():
+        if request.method == "OPTIONS":
+            return ("", 204)
+        if request.method != "POST":
+            resp = jsonify({"error": "This MCP server accepts POST only; it does not open server streams."})
+            resp.status_code = 405
+            resp.headers["Allow"] = "POST, OPTIONS"
+            return resp
+        try:
+            body = json.loads(request.get_data() or b"")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return jsonify({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}), 400
+        if isinstance(body, list):
+            if not body:
+                return jsonify({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}), 400
+            replies = [r for r in (handle_message(m, published_keys) for m in body) if r is not None]
+            return (jsonify(replies), 200) if replies else ("", 202)
+        reply = handle_message(body, published_keys)
+        return ("", 202) if reply is None else jsonify(reply)
+
+    # ---- shareable receipt pages ----
+
+    def describe_receipt(receipt: dict[str, Any], key: Optional[str], demo: bool) -> dict[str, Any]:
+        """Verify now and gather what the page and the JSON endpoint show."""
+        if key:
+            result = verify_receipt(receipt, key)
+            state = ("demo_valid" if demo else "valid") if result.valid else "invalid"
+            reasons = result.reasons
+        else:
+            state, reasons = "unknown_key", ["signer_key_id is not a key this service publishes"]
+        scope = receipt.get("scope_of_claim") if isinstance(receipt.get("scope_of_claim"), dict) else {}
+        status = receipt.get("status") if isinstance(receipt.get("status"), str) else None
+        return {
+            "state": state,
+            "reasons": reasons,
+            "status": status,
+            "guidance": guidance_for(status),
+            "asserts": [str(x) for x in scope.get("asserts", [])] if isinstance(scope.get("asserts"), list) else [],
+            "does_not_assert": (
+                [str(x) for x in scope.get("does_not_assert", [])] if isinstance(scope.get("does_not_assert"), list) else []
+            ),
+        }
+
+    def lookup_public(receipt_id: str) -> Optional[dict[str, Any]]:
+        if not RECEIPT_ID_RE.match(receipt_id):
+            return None
+        row = store.get_receipt(receipt_id)
+        if not row:
+            return None
+        receipt = row["receipt"]
+        signer = receipt.get("signer_key_id")
+        key = published_keys().get(signer) if isinstance(signer, str) else None
+        info = describe_receipt(receipt, key, demo=False)
+        newer = store.find_superseding(receipt_id)
+        info.update(receipt=receipt, public_key=key, superseded_by=newer["receipt_id"] if newer else None)
+        return info
+
+    def page_headers(resp):
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    def render_receipt_page(info: dict[str, Any], json_url: Optional[str]):
+        r = info["receipt"]
+        sup = r.get("supersedes")
+        html = render_template(
+            "receipt.html",
+            base=base_url(),
+            state=info["state"],
+            status=info["status"],
+            guidance=info["guidance"],
+            asserts=info["asserts"],
+            does_not_assert=info["does_not_assert"],
+            receipt_id=r.get("receipt_id"),
+            action_type=r.get("action_type"),
+            connector_id=r.get("connector_id"),
+            issued_at=r.get("issued_at"),
+            provider_operation_id=r.get("provider_operation_id"),
+            signer_key_id=r.get("signer_key_id"),
+            superseded_by=info.get("superseded_by"),
+            supersedes=sup if isinstance(sup, str) and RECEIPT_ID_RE.match(sup) else None,
+            public_key=info.get("public_key"),
+            json_url=json_url,
+        )
+        return page_headers(Response(html, mimetype="text/html"))
+
+    @app.get("/r/demo")
+    def demo_receipt_page():
+        receipt = json.loads((STATIC_DIR / "demo" / "receipt.json").read_text(encoding="utf-8"))
+        key = (STATIC_DIR / "demo" / "public_key.txt").read_text(encoding="utf-8").strip()
+        info = describe_receipt(receipt, key, demo=True)
+        info.update(receipt=receipt, public_key=key, superseded_by=None)
+        return render_receipt_page(info, json_url=None)
+
+    @app.get("/r/<receipt_id>")
+    def receipt_page(receipt_id: str):
+        info = lookup_public(receipt_id)
+        if not info:
+            return page_headers(Response("No such receipt.", status=404, mimetype="text/plain"))
+        return render_receipt_page(info, json_url=f"{base_url()}/v1/public/receipts/{receipt_id}")
+
+    @app.get("/v1/public/receipts/<receipt_id>")
+    def public_receipt_json(receipt_id: str):
+        info = lookup_public(receipt_id)
+        if not info:
+            return jsonify({"error": "no such receipt"}), 404
+        return jsonify(
+            {
+                "receipt": info["receipt"],
+                "verification": {
+                    "state": info["state"],
+                    "valid": info["state"] == "valid",
+                    "reasons": info["reasons"],
+                    "public_key": info["public_key"],
+                },
+                "superseded_by": info["superseded_by"],
+                "page_url": f"{base_url()}/r/{receipt_id}",
+            }
+        )
 
     @app.get("/<path:filename>")
     def static_asset(filename: str):
@@ -141,7 +299,8 @@ def create_app(
         public_key = body.get("public_key")
         key_source = "supplied"
         if not public_key:
-            public_key = published_keys().get(receipt.get("signer_key_id"))
+            signer = receipt.get("signer_key_id")
+            public_key = published_keys().get(signer) if isinstance(signer, str) else None
             key_source = "published"
             if not public_key:
                 return (
@@ -184,7 +343,11 @@ def create_app(
             receipt = issue(reference, amount, None, cfg["poll_seconds"])
         except PaystackError as exc:
             return jsonify({"error": str(exc)}), 502
-        return jsonify(receipt), 201
+        resp = jsonify(receipt)
+        resp.status_code = 201
+        # Not in the body: extra body fields would be covered by the signature check.
+        resp.headers["Location"] = f"{base_url()}/r/{receipt['receipt_id']}"
+        return resp
 
     @app.get("/v1/receipts")
     def list_receipts():
@@ -221,7 +384,10 @@ def create_app(
             receipt = issue(row["reference"], None, receipt_id, cfg["poll_seconds"])
         except PaystackError as exc:
             return jsonify({"error": str(exc)}), 502
-        return jsonify(receipt), 201
+        resp = jsonify(receipt)
+        resp.status_code = 201
+        resp.headers["Location"] = f"{base_url()}/r/{receipt['receipt_id']}"
+        return resp
 
     # ---- Paystack webhook ----
 

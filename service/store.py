@@ -71,6 +71,14 @@ class SQLiteStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def find_superseding(self, receipt_id: str) -> Optional[dict[str, Any]]:
+        """The newest receipt that declares it supersedes receipt_id, if any."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT receipt_json FROM receipts WHERE supersedes=? ORDER BY seq DESC LIMIT 1", (receipt_id,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
     def list_receipts(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
@@ -155,6 +163,13 @@ class PostgresStore:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT receipt_json::text FROM receipts WHERE reference=%s ORDER BY seq DESC LIMIT 1", (reference,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def find_superseding(self, receipt_id: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT receipt_json::text FROM receipts WHERE supersedes=%s ORDER BY seq DESC LIMIT 1", (receipt_id,)
             ).fetchone()
         return json.loads(row[0]) if row else None
 

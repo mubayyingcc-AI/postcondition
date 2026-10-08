@@ -7,7 +7,7 @@
 <link rel="icon" type="image/png" href="/logo-icon.png">
 <meta property="og:title" content="Postcondition">
 <meta property="og:description" content="Signed receipts that record what the system of record actually confirmed after an AI agent acted, and what they do not prove.">
-<meta property="og:image" content="/logo-full.png">
+<meta property="og:image" content="__BASE__/logo-full.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="description" content="Signed receipts that record what the system of record actually confirmed after an AI agent acted, and what they do not prove.">
 <style>
@@ -73,13 +73,16 @@ h2{font:700 1.6rem/1.2 var(--serif);margin:0 0 14px}
 .outcomes span{color:var(--muted)}
 .not li{margin-bottom:6px}
 footer{margin-top:64px;padding:24px 0 40px;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem}
+h3{font:700 1.1rem var(--serif);margin:0 0 8px}
+.panel p{margin:0 0 10px}
+.panel .small{color:var(--muted);font-size:.9rem}
 pre{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:12px;overflow-x:auto;font:.8rem/1.45 var(--mono);color:var(--ink)}
 </style>
 </head>
 <body>
 <header><div class="wrap">
   <a class="mark" href="/"><img src="/logo-icon.png" alt="" width="34" height="29"><span>Post<em>Condition</em></span></a>
-  <nav><a href="#outcomes">Outcomes</a><a href="#limits">Limits</a><a href="#api">API</a><a href="https://github.com/mubayyingcc-AI/postcondition">Source</a></nav>
+  <nav><a href="#use">Use it</a><a href="#outcomes">Outcomes</a><a href="#limits">Limits</a><a href="#api">API</a><a href="https://github.com/mubayyingcc-AI/postcondition">Source</a></nav>
 </div></header>
 
 <main class="wrap">
@@ -105,6 +108,25 @@ pre{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padd
       </div>
     </div>
   </div>
+
+  <section id="use">
+    <h2>Two ways to use it today</h2>
+    <div class="two">
+      <div class="panel">
+        <h3>Add the verifier to your agent</h3>
+        <p>A remote MCP server. No account, no key. Your agent can check a receipt before trusting a success claim, and ask what to do next for each outcome.</p>
+<pre>__BASE__/mcp</pre>
+<pre>claude mcp add --transport http postcondition __BASE__/mcp</pre>
+        <p class="small">Tools: <code>verify_receipt</code>, <code>explain_receipt_status</code>, <code>get_signing_keys</code>. In Claude or Cursor, add it as a remote server using the URL above.</p>
+      </div>
+      <div class="panel">
+        <h3>Share a receipt, not a screenshot</h3>
+        <p>Every receipt this service issues gets its own page. It re-checks the signature each time it is opened, says what the receipt does not prove, and points to a newer receipt if the outcome has since changed.</p>
+        <p><a href="/r/demo">See a demo receipt</a></p>
+        <p class="small">Receipts are issued today for Paystack refunds, in test mode. Anyone with a receipt's link can open it.</p>
+      </div>
+    </div>
+  </section>
 
   <section id="outcomes">
     <h2>Seven outcomes, and one of them is "we don't know"</h2>

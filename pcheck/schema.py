@@ -83,7 +83,12 @@ def validate_schema(receipt: dict[str, Any]) -> list[str]:
         if field not in receipt:
             errors.append(f"missing required field: {field}")
 
-    if "status" in receipt and receipt["status"] not in RECEIPT_STATES:
+    # isinstance first: a non-string status (e.g. a list) is unhashable and
+    # would raise TypeError on the set lookup. Found by thinking about what a
+    # public verify endpoint receives, not by a user report.
+    if "status" in receipt and not (
+        isinstance(receipt["status"], str) and receipt["status"] in RECEIPT_STATES
+    ):
         errors.append(
             f"status {receipt['status']!r} is not one of the seven "
             f"declared states: {sorted(RECEIPT_STATES)}"

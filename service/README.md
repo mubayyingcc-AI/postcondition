@@ -30,6 +30,15 @@ curl -X POST http://localhost:8000/v1/paystack/refunds \
 4. Generate a public domain for the web service. Health check path is `/healthz`.
 5. In the Paystack dashboard, set the test webhook URL to `https://<your-domain>/webhooks/paystack`.
 
+## Public surfaces
+
+- `POST /mcp`: remote MCP server (Streamable HTTP, stateless JSON). Authless; it can verify but never issue.
+- `GET /r/<receipt_id>` and `GET /v1/public/receipts/<receipt_id>`: shareable receipt page and its JSON.
+  Public to anyone with the link. Pages are `noindex`, there is no listing endpoint, and receipt text is
+  HTML-escaped (receipts can contain arbitrary strings).
+- `GET /r/demo`: a clearly labelled demo receipt signed with a public demo key.
+- Request bodies are capped at 256 KB.
+
 ## What is and is not verified
 
 - Tested here (`tests/test_service.py`, SQLite, fake Paystack): auth, fail-closed config, receipt signing and
@@ -38,5 +47,7 @@ curl -X POST http://localhost:8000/v1/paystack/refunds \
 - NOT tested anywhere yet: the Postgres store, the Railway start command, and the shape of a real Paystack
   webhook. Every webhook is stored in the `events` table, valid or not, so the first real delivery can be
   inspected and the handler corrected, the same way the refund-list bug was found.
-- Not built yet: rate limiting on `/v1/verify`, key rotation, per-customer tenants and API keys. One shared
+- Not built yet: rate limiting on the public endpoints (`/v1/verify`, `/mcp`, `/r/*`), key rotation, per-customer tenants and API keys. One shared
   API token means this is a single-operator service for now.
+- The MCP server is tested against the protocol shapes (`tests/test_mcp.py`) but has not yet been connected
+  from a real client (Claude, Cursor, MCP Inspector). Treat the first real connection as its real test.
