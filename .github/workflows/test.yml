@@ -24,6 +24,9 @@ jobs:
       - name: Run adversarial test suite
         run: python -m unittest discover -s tests -v
 
+      - name: Run the evaluation harness (fails the build if any scenario fails)
+        run: python -m evals run --out /tmp/evals_out
+
       - name: Run end-to-end example
         run: python examples/issue_and_verify.py
 

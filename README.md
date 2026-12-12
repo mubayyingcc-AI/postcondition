@@ -135,6 +135,15 @@ worked examples.
   signature on each view and links to any newer receipt that supersedes it. See `/r/demo`.
   Anyone with a link can open it; ids are unguessable and nothing is listed publicly.
 
+## Evaluation evidence
+
+`python -m evals run` attacks the connector and the public service (timeouts, 5xx, lost replies, races,
+stale reads, forged and replayed receipts, hostile input), compares each receipt with a simulated
+provider's ground truth, and writes a pack: JSON, HTML and PDF. It is **self-run** and says so. It also
+runs the old v0.1 connector through the same scenarios to show the harness can fail, lists the ten
+defects it found in our own code, and lists what nobody has checked. See `evals/README.md`. The
+published pack is at `/evidence` on the hosted service.
+
 ## Hosted service
 
 `service/` is a small Flask app: a landing page with a live verifier, a public `POST /v1/verify`,

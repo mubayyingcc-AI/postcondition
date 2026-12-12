@@ -25,6 +25,7 @@ the first real run as the actual test, not this code's existence.
 from __future__ import annotations
 
 import json
+import socket
 import urllib.error
 import urllib.request
 from typing import Any, Optional
@@ -37,6 +38,22 @@ class PaystackError(Exception):
         self.status_code = status_code
         self.body = body
         super().__init__(f"Paystack API error {status_code}: {body.get('message', body)}")
+
+    @property
+    def definitive_rejection(self) -> bool:
+        """True only when Paystack clearly refused the request (4xx), so it did not take effect.
+
+        Everything else is AMBIGUOUS for a write: a network failure (status 0), a timeout
+        (408), a 5xx, or an unparseable success body can all happen after the provider has
+        already acted. Callers must not treat an ambiguous failure as 'did not happen'.
+        """
+        return 400 <= self.status_code < 500 and self.status_code != 408
+
+    @property
+    def is_duplicate_refund(self) -> bool:
+        """Observed live: 400 'A refund already exist for this transaction'."""
+        message = str(self.body.get("message", "")).lower() if isinstance(self.body, dict) else ""
+        return self.status_code == 400 and "already exist" in message
 
 
 class PaystackClient:
@@ -83,7 +100,18 @@ class PaystackClient:
 
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                raw_ok = resp.read()
+            try:
+                parsed = json.loads(raw_ok.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # A 2xx we cannot read. For a write this is ambiguous, not a success.
+                raise PaystackError(
+                    resp.status if hasattr(resp, "status") else 200,
+                    {"message": f"unparseable success response: {raw_ok[:200]!r}"},
+                )
+            if not isinstance(parsed, dict):
+                raise PaystackError(200, {"message": "success response was not a JSON object"})
+            return parsed
         except urllib.error.HTTPError as exc:
             raw = exc.read()
             content_type = exc.headers.get("Content-Type", "") if exc.headers else ""
@@ -104,10 +132,12 @@ class PaystackClient:
                 }
             raise PaystackError(exc.code, error_body) from exc
         except urllib.error.URLError as exc:
-            # DNS failure, connection refused, TLS error, no route, etc. —
-            # never reached the server at all. Different failure class
-            # from an HTTP error response, and worth distinguishing.
+            # DNS failure, connection refused, TLS error, no route, etc.
             raise PaystackError(0, {"message": f"could not reach Paystack: {exc.reason}"}) from exc
+        except (socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
+            # A read timeout or a connection reset mid-response is NOT wrapped in URLError and
+            # used to escape as a raw exception. For a write it may have happened or not.
+            raise PaystackError(0, {"message": f"connection failed or timed out: {exc!r}"}) from exc
 
     # ---- Transactions ----
 
@@ -137,9 +167,22 @@ class PaystackClient:
         was either the reference itself or a dict containing one) was
         wrong on both counts; this is what a live run against the real
         API is for."""
-        result = self._request("GET", "/refund")
-        refunds = result.get("data", [])
-        return [r for r in refunds if r.get("transaction_reference") == reference]
+        # Paged: the list is newest-first, 50 per page. Reading only page 1 would miss an older
+        # refund on a busy account and let a duplicate be attempted. `meta.pageCount` is the
+        # field the live API returns (observed). Capped so a bad response cannot loop forever.
+        found: list[dict[str, Any]] = []
+        page, page_count = 1, 1
+        while page <= page_count and page <= 40:
+            result = self._request("GET", "/refund", params={"perPage": 50, "page": page})
+            data = result.get("data")
+            if not isinstance(data, list):
+                raise PaystackError(200, {"message": "refund list response had no 'data' list"})
+            found.extend(r for r in data if isinstance(r, dict) and r.get("transaction_reference") == reference)
+            meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
+            pc = meta.get("pageCount")
+            page_count = pc if isinstance(pc, int) and pc >= 1 else 1
+            page += 1
+        return found
 
     def create_refund(self, reference: str, amount_kobo: Optional[int] = None) -> dict[str, Any]:
         body: dict[str, Any] = {"transaction": reference}

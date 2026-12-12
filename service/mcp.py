@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 
+from pcheck.binding import binding_errors
 from pcheck.crypto import verify_receipt
 from pcheck.guidance import GUIDANCE, guidance_for
 
@@ -58,6 +59,14 @@ TOOLS: list[dict[str, Any]] = [
                 "public_key": {
                     "type": "string",
                     "description": "Base64 Ed25519 public key of the expected signer. Optional.",
+                },
+                "expected_reference": {
+                    "type": "string",
+                    "description": (
+                        "The transaction reference you are asking about. Strongly recommended: a genuine "
+                        "receipt for a DIFFERENT transaction would otherwise verify. If given and the "
+                        "receipt is for another transaction, valid is false."
+                    ),
                 },
             },
             "required": ["receipt"],
@@ -128,14 +137,23 @@ def _tool_verify(args: dict[str, Any], keys: dict[str, str]) -> dict[str, Any]:
             )
 
     result = verify_receipt(receipt, public_key)
+    valid, reasons = result.valid, list(result.reasons)
+    expected = args.get("expected_reference")
+    if expected is not None:
+        if not isinstance(expected, str) or not expected:
+            return _text({"error": "'expected_reference' must be a non-empty string"}, True)
+        mismatch = binding_errors(receipt, expected, "refund")
+        if mismatch:
+            valid, reasons = False, reasons + mismatch
     payload: dict[str, Any] = {
-        "valid": result.valid,
-        "reasons": result.reasons,
+        "valid": valid,
+        "signature_valid": result.valid,
+        "reasons": reasons,
         "key_source": key_source,
         "status": receipt.get("status") if isinstance(receipt.get("status"), str) else None,
     }
     g = guidance_for(receipt.get("status"))
-    if result.valid and g:
+    if valid and g:
         scope = receipt.get("scope_of_claim")
         payload["what_it_means"] = g["meaning"]
         payload["next_step"] = g["next_step"]

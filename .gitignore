@@ -11,3 +11,4 @@ receipt*.json
 
 .env
 *.db
+evals/out/

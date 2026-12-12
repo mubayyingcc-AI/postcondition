@@ -122,3 +122,18 @@ def verify_receipt(
         return VerificationResult(False, [f"could not verify signature: {exc}"])
 
     return VerificationResult(True, reasons)
+
+
+def sign_bytes(private_key_b64: str, data: bytes) -> str:
+    """Sign arbitrary bytes (used for evaluation attestations); returns base64 signature."""
+    key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(private_key_b64))
+    return base64.b64encode(key.sign(data)).decode("ascii")
+
+
+def verify_bytes(public_key_b64: str, data: bytes, signature_b64: str) -> bool:
+    try:
+        key = Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64))
+        key.verify(base64.b64decode(signature_b64), data)
+        return True
+    except Exception:
+        return False
